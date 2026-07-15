@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Fighter Jet Simulator</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #7ec0ee;
+            font-family: monospace;
+        }
+        #hud {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none; /* Let clicks pass through to the 3D canvas */
+        }
+        #instructions {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            color: white;
+            background: rgba(0, 0, 0, 0.5);
+            padding: 10px 20px;
+            border-radius: 5px;
+            text-align: center;
+            pointer-events: none;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+    <canvas id="hud"></canvas>
+    <div id="instructions">
+        <strong>Controls:</strong> W/S = Pitch Down/Up | A/D = Roll Left/Right | Shift = Accelerate | Ctrl = Decelerate
+    </div>
+
+    <script>
+        // --- Setup 3D Scene ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x7ec0ee);
+        scene.fog = new THREE.FogExp2(0x7ec0ee, 0.0015);
+
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 5000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        // --- Lighting ---
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.4);
+        scene.add(ambientLight);
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(100, 300, 100);
+        scene.add(dirLight);
+
+        // --- Create Player Jet (Placeholder Geometry) ---
+        const jetGroup = new THREE.Group();
+        
+        // Fuselage
+        const bodyGeo = new THREE.ConeGeometry(1, 6, 8);
+        bodyGeo.rotateX(Math.PI / 2); // Orient forward along Z axis
+        const jetMaterial = new THREE.MeshStandardMaterial({ color: 0x556677, roughness: 0.5 });
+        const bodyMesh = new THREE.Mesh(bodyGeo, jetMaterial);
+        jetGroup.add(bodyMesh);
+
+        // Wings
+        const wingGeo = new THREE.BoxGeometry(8, 0.1, 2);
+        const wingMesh = new THREE.Mesh(wingGeo, jetMaterial);
+        wingMesh.position.set(0, 0, -0.5);
+        jetGroup.add(wingMesh);
+
+        // Tail fin
+        const tailGeo = new THREE.BoxGeometry(0.1, 2, 1);
+        const tailMesh = new THREE.Mesh(tailGeo, jetMaterial);
+        tailMesh.position.set(0, 1, -2);
+        jetGroup.add(tailMesh);
+
+        jetGroup.position.set(0, 100, 0); // Start high up
+        scene.add(jetGroup);
+
+        // --- Procedural Terrain Generation ---
+        const terrainGroup = new THREE.Group();
+        scene.add(terrainGroup);
+
+        // Generate simple grid blocks acting as terrain landmarks
+        const maxGrid = 10;
+        const tileSize = 200;
+        for (let x = -maxGrid; x < maxGrid; x++) {
+            for (let z = -maxGrid; z < maxGrid; z++) {
+                // Random height to simulate mountains/buildings
+                const height = Math.random() * 80 + 10;
+                const geo = new THREE.BoxGeometry(tileSize * 0.8, height, tileSize * 0.8);
+                const mat = new THREE.MeshStandardMaterial({ 
+                    color: Math.random() > 0.5 ? 0x33aa55 : 0x228844, 
+                    roughness: 0.9 
+                });
+                const mesh = new THREE.Mesh(geo, mat);
+                mesh.position.set(x * tileSize, height / 2, z * tileSize);
+                terrainGroup.add(mesh);
+            }
+        }
+
+        // --- Flight Physics Variables ---
+        let speed = 50;          // Current forward speed (units per second)
+        let targetSpeed = 50;    // Where speed wants to transition to
+        const maxSpeed = 150;
+        const minSpeed = 15;
+        
+        // Rotation speeds
+        const pitchSpeed = 1.2;
+        const rollSpeed = 1.8;
+
+        // Input state tracking
+        const keys = { w: false, s: false, a: false, d: false, Shift: false, Control: false };
+
+        window.addEventListener('keydown', (e) => { if(e.key in keys) keys[e.key] = true; });
+        window.addEventListener('keyup', (e) => { if(e.key in keys) keys[e.key] = false; });
+
+        // --- HUD Canvas Setup ---
+        const hudCanvas = document.getElementById('hud');
+        const hud = hudCanvas.getContext('2d');
+        
+        function resizeCanvas() {
+            hudCanvas.width = window.innerWidth;
+            hudCanvas.height = window.innerHeight;
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        // --- Game Loops ---
+        const clock = new THREE.Clock();
+
+        function updatePhysics(delta) {
+            // 1. Handle Throttle Acceleration/Deceleration
+            if (keys.Shift) targetSpeed = Math.min(maxSpeed, targetSpeed + 40 * delta);
+            if (keys.Control) targetSpeed = Math.max(minSpeed, targetSpeed - 40 * delta);
+            
+            // Smooth speed scaling (inertia effect)
+            speed += (targetSpeed - speed) * 2 * delta;
+
+            // 2. Handle Rotations Using Local Axis (Prevents Gimbal Lock)
+            const localRotation = new THREE.Quaternion();
+            
+            let currentPitch = 0;
+            let currentRoll = 0;
+
+            if (keys.w) currentPitch = -pitchSpeed * delta; // Pitch down
+            if (keys.s) currentPitch = pitchSpeed * delta;  // Pitch up
+            if (keys.a) currentRoll = rollSpeed * delta;    // Roll left
+            if (keys.d) currentRoll = -rollSpeed * delta;   // Roll right
+
+            // Combine rotations locally onto the jet's current orientation
+            localRotation.setFromAxisAngle(new THREE.Vector3(1, 0, 0), currentPitch);
+            jetGroup.quaternion.multiply(localRotation);
+
+            localRotation.setFromAxisAngle(new THREE.Vector3(0, 0, 1), currentRoll);
+            jetGroup.quaternion.multiply(localRotation);
+
+            // 3. Move forward along the local Z axis vector direction
+            const forwardVector = new THREE.Vector3(0, 0, 1).applyQuaternion(jetGroup.quaternion);
+            jetGroup.position.addScaledVector(forwardVector, speed * delta);
+
+            // Basic ground collision safety
+            if (jetGroup.position.y < 2) jetGroup.position.y = 2;
+        }
+
+        function updateCamera() {
+            // Calculate an offset position behind and slightly above the jet
+            const relativeCameraOffset = new THREE.Vector3(0, 3, -12);
+            const cameraOffset = relativeCameraOffset.applyQuaternion(jetGroup.quaternion);
+            const targetCameraPosition = jetGroup.position.clone().add(cameraOffset);
+
+            // Smoothly interpolate camera movement (rubber-banding effect)
+            camera.position.lerp(targetCameraPosition, 0.1);
+            camera.lookAt(jetGroup.position.clone().add(new THREE.Vector3(0, 0, 5).applyQuaternion(jetGroup.quaternion)));
+        }
+
+        function drawHUD() {
+            hud.clearRect(0, 0, hudCanvas.width, hudCanvas.height);
+            
+            hud.fillStyle = 'rgba(0, 255, 0, 0.8)';
+            hud.font = '16px monospace';
+
+            // Center Crosshair
+            const cx = hudCanvas.width / 2;
+            const cy = hudCanvas.height / 2;
+            hud.strokeStyle = 'rgba(0, 255, 0, 0.5)';
+            hud.lineWidth = 2;
+            hud.beginPath();
+            hud.arc(cx, cy, 20, 0, Math.PI * 2);
+            hud.moveTo(cx - 30, cy); hud.lineTo(cx - 10, cy);
+            hud.moveTo(cx + 10, cy); hud.lineTo(cx + 30, cy);
+            hud.stroke();
+
+            // Airspeed Indicator (Left side)
+            hud.fillText(`SPD: ${Math.round(speed * 4)} knots`, cx - 200, cy);
+            hud.strokeRect(cx - 210, cy - 20, 150, 30);
+
+            // Altitude Indicator (Right side)
+            hud.fillText(`ALT: ${Math.round(jetGroup.position.y * 3)} feet`, cx + 80, cy);
+            hud.strokeRect(cx + 70, cy - 20, 160, 30);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            const delta = clock.getDelta();
+            
+            updatePhysics(delta);
+            updateCamera();
+            drawHUD();
+            
+            renderer.render(scene, camera);
+        }
+
+        // Start the game loop
+        animate();
+    </script>
+</body>
+</html>
